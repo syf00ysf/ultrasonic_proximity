@@ -13,7 +13,7 @@ ProximityPipeline::ProximityPipeline(
         stale_after_ = stale_after;
         last_valid_received_ = start_time;
         has_valid_reading_ = false;
-        is_stale_ = false;
+        is_stale_ = false; 
         has_previous_timestamp_ = false;
         previous_timestamp_ = 0;
         
@@ -69,7 +69,7 @@ PipelineStepResult ProximityPipeline::process_measurement(const Measurement& rea
     else{
         
         if(is_stale_){
-            if(has_valid_reading_ == true){
+            if(has_valid_reading_){
                 filter_.reset();
             }
             is_stale_ = false; 
