@@ -1,4 +1,5 @@
 scanner
+analyze_logs
 /test_moving_average
 /test_ring_buffer
 # Existing compiled executable accidentally named with a source extension.

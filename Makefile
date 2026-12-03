@@ -1,13 +1,16 @@
 CXX = g++
-CXXFLAGS = -std=c++20 -Wall -O2 -Iinclude -MMD -MP
+CXXFLAGS = -std=c++20 -Wall -O2 -Iinclude -MMD -MP -Wextra
 SANITIZERS ?= undefined
 TEST_CXXFLAGS = -std=c++20 -g -Wall -Wextra -fsanitize=$(SANITIZERS) -Iinclude
 
 CORE_OBJS = serialReader.o measurementValidation.o timestampValidation.o proximityPipeline.o
-DEPS = main.d $(CORE_OBJS:.o=.d)
+DEPS = main.d analyze_logs.d $(CORE_OBJS:.o=.d)
 
 scanner: main.o $(CORE_OBJS)
 	$(CXX) main.o $(CORE_OBJS) -o scanner
+
+analyze_logs: analyze_logs.o
+	$(CXX) analyze_logs.o -o analyze_logs
 
 main.o: src/main.cpp
 	$(CXX) $(CXXFLAGS) -c src/main.cpp -o main.o
@@ -24,6 +27,9 @@ timestampValidation.o: src/timestampValidation.cpp
 proximityPipeline.o: src/proximityPipeline.cpp
 	$(CXX) $(CXXFLAGS) -c src/proximityPipeline.cpp -o proximityPipeline.o
 
+analyze_logs.o: tools/analyze_logs.cpp
+	$(CXX) $(CXXFLAGS) -c tools/analyze_logs.cpp -o analyze_logs.o
+
 
 .PHONY: test
 test: $(CORE_OBJS)
@@ -36,9 +42,13 @@ test: $(CORE_OBJS)
 		done; \
 	echo "All tests passed!"
 
+.PHONY: tools
+tools: analyze_logs
+	
+
 .PHONY: clean
 clean:
-	rm -f scanner main.o $(CORE_OBJS) $(DEPS)
+	rm -f scanner main.o analyze_logs analyze_logs.o $(CORE_OBJS) $(DEPS)
 
 -include $(DEPS)
  

@@ -1,0 +1,86 @@
+#include <cstdio>
+#include "ultrasonicScanner.h"
+#include "ultrasonicCharacterizer.h"
+#include "movingAverageFilter.h"
+#include "exponentialMovingAverageFilter.h"
+#include "medianFilter.h"
+#include "logFilter.h"
+#include "logReader.h"
+
+
+int main(){
+UltrasonicCharacterizer sonicCharacterizer;
+CharacterizationStats stats = sonicCharacterizer.analyze_file("./Data/readings02_moving.log");
+    
+printf("Jitter_std is = %.2f\n", stats.jitter_std);
+printf("Delta std = %.2f\n", stats.delta_std);
+printf("Corrupted = %.2f\n", stats.corrupted_percentage);
+printf("Max low run = %d\n", stats.max_low_run);
+printf("Max spike run = %d\n", stats.max_spike_run);
+printf("Reading mean = %.2f\n", stats.reading_mean);
+printf("Reading std = %.2f\n", stats.reading_std);
+
+    // New file from filter
+    MovingAverageFilter<float> moving_average{10};
+    ExponentialMovingAverageFilter<float> ema{0.5f};
+    MedianFilter<float> median_filter{5};
+
+    filter_log(
+        "./Data/readings02_moving.log",
+        "./Data/readings02_moving_filtered_w10.log",
+        moving_average
+    );
+    filter_log(
+        "./Data/readings02_moving.log",
+        "./Data/readings02_moving_ema_filtered_0_5.log",
+        ema
+    );
+    ema.reset();
+    filter_log(
+        "./Data/readings03_static50.log",
+        "./Data/readings03_static50_ema_filtered_0_5.log",
+        ema
+    );
+    filter_log(
+        "./Data/readings02_moving.log",
+        "./Data/readings02_moving_median_filtered_w5.log",
+        median_filter
+    );
+    median_filter.reset();
+    filter_log(
+        "./Data/readings03_static50.log",
+        "./Data/readings03_static50_median_filtered_w5.log",
+        median_filter
+    );
+
+    // synthetic data process
+    moving_average.reset();
+    ema.reset();
+    median_filter.reset();
+
+    filter_log(
+        "./Data/synthetic_spike_step_100.log",
+        "./Data/synthetic_spike_step_100_median_filtered_w5.log",
+        median_filter
+    );
+    filter_log(
+        "./Data/synthetic_spike_step_100.log",
+         "./Data/synthetic_spike_step_100_moving_average_w10.log",
+         moving_average
+    );
+    filter_log(
+        "./Data/synthetic_spike_step_100.log",
+        "./Data/synthetic_spike_step_100_ema_0_5.log",
+        ema
+    );
+
+    //Test scanner
+
+    UltrasonicScanner b_scanner{ 5, 25.0f };
+    log_reader(
+        "./Data/synthetic_spike_step_100_median_filtered_w5.log",
+        "./Data/synthetic_scanner_decision_median_filtered_w5.log",
+        b_scanner
+    );
+
+}
