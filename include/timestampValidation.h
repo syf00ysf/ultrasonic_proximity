@@ -7,4 +7,4 @@ enum class TimestampStatus {
     Discontinuity
 };
 
-TimestampStatus valid_timestamp(unsigned long timestamp_ms, bool has_previous_timestamp, unsigned long previous_timestampc);
+TimestampStatus valid_timestamp(unsigned long timestamp_ms, bool has_previous_timestamp, unsigned long previous_timestamp);

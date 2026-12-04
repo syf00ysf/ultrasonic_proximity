@@ -3,6 +3,7 @@ CXXFLAGS = -std=c++20 -Wall -O2 -Iinclude -MMD -MP -Wextra
 SANITIZERS ?= undefined
 TEST_CXXFLAGS = -std=c++20 -g -Wall -Wextra -fsanitize=$(SANITIZERS) -Iinclude
 
+CORE_SRCS = src/measurementValidation.cpp src/proximityPipeline.cpp src/serialReader.cpp src/timestampValidation.cpp 
 CORE_OBJS = serialReader.o measurementValidation.o timestampValidation.o proximityPipeline.o
 DEPS = main.d analyze_logs.d $(CORE_OBJS:.o=.d)
 
@@ -32,13 +33,17 @@ analyze_logs.o: tools/analyze_logs.cpp
 
 
 .PHONY: test
-test: $(CORE_OBJS)
+test: 
 	@tmp_dir=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp_dir"' EXIT; \
 	set -e; \
+	for src in $(CORE_SRCS); do \
+		obj="$$tmp_dir/$$(basename "$$src" .cpp).o"; \
+		$(CXX) $(TEST_CXXFLAGS) -c "$$src" -o "$$obj"; \
+		done; \
 	for file in tests/test_*.cpp; do \
 		echo "Running $$file..."; \
-		$(CXX) $(TEST_CXXFLAGS) $$file $(CORE_OBJS) -o "$$tmp_dir/runner" && "$$tmp_dir/runner"; \
+		$(CXX) $(TEST_CXXFLAGS) $$file "$$tmp_dir"/*.o -o "$$tmp_dir/runner" && "$$tmp_dir/runner"; \
 		done; \
 	echo "All tests passed!"
 

@@ -1,5 +1,5 @@
 #include <cassert>
-#include <exponentialMovingAverageFilter.h>
+#include "exponentialMovingAverageFilter.h"
 
 int main(){
     ExponentialMovingAverageFilter<float> filter{0.5};
