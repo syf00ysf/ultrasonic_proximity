@@ -1,36 +1,41 @@
 # Ultrasonic Proximity Pipeline
 
-A C++20 learning project that processes saved ultrasonic sensor measurements, compares three filters, and replays filtered distances through a configurable proximity decision. Python generates plots for real recordings and a controlled synthetic experiment.
+A C++20 real-time proximity sensing and fail-safe decision pipeline for ultrasonic rangefinders. It combines live POSIX serial acquisition, clock-injected deterministic state transitions, signal filtering, offline log characterization, and sanitizer-checked unit tests.
 
-**Current milestone:** offline log-to-decision processing. Live serial processing and physical motor/brake control are not implemented. The printed brake state is a software decision, not a physical action.
+**Current milestone:** live serial ingestion driving a deterministic, fail-safe `ProximityPipeline`, alongside an extracted offline analysis/plotting workflow (`analyze_logs` + `plot_compare.py`). The brake and fail-safe outputs are software decision states, not physical motor/actuator control.
 
 ```text
-Raw timestamped log → MA / EMA / median → Filtered log
-                                             ↓
-                                  Three-of-five scanner
-                                             ↓
-                              Timestamped decision log
+Live POSIX Serial (termios + poll, 9600 baud)
+        │  Measurement {timestamp_ms, distance_cm}
+        ▼
+ProximityPipeline (clock-injected steady_clock::time_point)
+  ├── 1. Staleness watchdog: update_stale(now) → enter_failsafe() after stale_after (3000 ms)
+  ├── 2. Monotonic timestamp check: FirstReading | Normal | Duplicate (drop) | Discontinuity (filter reset + failsafe)
+  ├── 3. Physical range validation: finite & [2, 400] cm (invalid echoes do not refresh staleness)
+  ├── 4. Stale recovery: reset median filter when resuming after prior valid readings
+  ├── 5. Median filter (window = 5)
+  └── 6. UltrasonicScanner (window = 5, threshold = 25 cm):
+          • Normal mode:   brake ON when ≥ 3 of latest 5 readings < threshold
+          • Failsafe mode: brake stays ON until ≥ 3 of latest 5 readings ≥ threshold (NaN-safe)
 ```
 
 ## What is implemented
 
-- A templated ring buffer with copy/move operations and recent-reading retrieval.
-- Moving average (MA), exponential moving average (EMA), and median filters with `update()` and `reset()`.
-- A templated `filter_log()` that accepts a filter object by reference.
-- A scanner with a constructor-configured threshold in centimeters. With capacity 5, it asserts the brake state when at least three of the latest five readings are strictly below the threshold; equality does not count. It can assert before the window is full once three close readings arrive.
-- A log reader that feeds filtered readings to the scanner and saves its decisions.
-- Four assertion-based test programs covering selected filter and ring-buffer behavior.
-- Plots comparing filters on stationary, moving, and synthetic recordings.
+- **`ProximityPipeline`** (`include/proximityPipeline.h`, `src/proximityPipeline.cpp`): Decouples per-sample decision logic from serial I/O and wall-clock calls via injected `std::chrono::steady_clock::time_point`. Returns a structured `PipelineStepResult` (`SampleOutcome`, `TimestampStatus`, `recovered_from_stale`, `filtered_distance_cm`, `brake_engaged`, `failsafe_active`).
+- **Live Serial Reader** (`include/serialReader.h`, `src/serialReader.cpp`): Non-blocking POSIX serial setup (`B9600`, raw mode) with `poll()`-bounded 250 ms read timeouts, partial-line preservation across timeouts (`SerialReaderState`), and strict two-field parsing (`MeasurementReady`, `InvalidLine`, `Timeout`, `Disconnected`, `Error`).
+- **Input & Clock Validation**:
+  - `measurementValidation`: accepts finite distances in `[2, 400]` cm.
+  - `timestampValidation`: classifies `FirstReading`, `Normal`, `Duplicate`, and `Discontinuity` independently of acoustic echo validity so MCU reboots are not missed during bad echoes.
+- **Ring Buffer & Filters**:
+  - `RingBuffer<T>` (`include/ultrasonicBuffer.h`): Fixed-capacity circular buffer with Rule-of-5 ownership and O(1) zero-allocation `clear()`.
+  - `MovingAverageFilter<T>`, `ExponentialMovingAverageFilter<T>`, and `MedianFilter<T>` with `update()` and `reset()`.
+- **Fail-Safe Quorum Scanner** (`include/ultrasonicScanner.h`): 3-of-5 proximity decision with distinct `reset()` and `enter_failsafe()` semantics. In fail-safe mode, the brake remains latched until three clear readings (`>= threshold_cm`) arrive; `NaN` cannot satisfy either quorum.
+- **Offline Characterization & Plotting** (`tools/analyze_logs.cpp`, `plot_compare.py`): Computes jitter/corruption statistics (`UltrasonicCharacterizer`), replays saved recordings through MA/EMA/Median filters and `UltrasonicScanner`, and generates comparison plots.
+- **Automated Test Suite (`make test`)**: 8 assertion-based C++20 test suites compiled with `-Wall -Wextra -g -fsanitize=$(SANITIZERS)` (defaults to UBSan `undefined`).
 
-## Inputs and units
+## Offline Filter Comparison Results
 
-Two-column logs contain `timestamp_ms distance_cm`, with no header. Distances are centimeters; plots convert milliseconds to seconds. Hardware recordings have approximately 1,030 ms between readings. The legacy `readings01.log` contains single-column readings and is not compatible with every reader.
-
-The stationary recording used a 50 cm reference placement. The moving recording has no independent time-varying ground truth, so following its raw signal is not proof of physical accuracy.
-
-Files prefixed `synthetic_` are invented experiments, not sensor captures. See [the experiment description](Data/synthetic_spike_step_100.md).
-
-## Results
+Two-column logs contain `timestamp_ms distance_cm` with no header. Hardware recordings have approximately 1,030 ms between readings. The stationary recording used a 50 cm reference placement; the moving recording has no independent time-varying ground truth. Files prefixed `synthetic_` are controlled experiments — see [the experiment description](Data/synthetic_spike_step_100.md).
 
 ### Stationary variation
 
@@ -43,81 +48,89 @@ Files prefixed `synthetic_` are invented experiments, not sensor captures. See [
 | EMA alpha 0.5 | 0.32 cm |
 | Median window 5 | 0.45 cm |
 
-These values use the whole stationary recording. Lower variation does not establish lower bias or better response time. The raw mean is about 49.33 cm against the 50 cm reference.
+Lower variation does not establish lower bias or better step-response time. The raw mean is ~49.33 cm against the 50 cm reference.
 
-### Synthetic spike and sustained change
+### Synthetic spike and sustained step
 
-The experiment has 100 readings, one second apart. True distance starts at 50 cm; an erroneous 150 cm reading appears at 20 seconds. True distance changes to 20 cm at 50 seconds and stays there.
+100 readings, 1 s apart: true distance starts at 50 cm, an erroneous 150 cm spike occurs at 20 s, and true distance drops to 20 cm at 50 s and remains there.
 
-| Method | Output at isolated spike (truth: 50 cm) | Delay to within 1 cm of 20 cm after the step |
+| Method | Output at isolated spike (truth: 50 cm) | Delay to within 1 cm of 20 cm after step |
 |---|---:|---:|
 | MA window 10 | 60 cm | 9 s |
 | EMA alpha 0.5 | 100 cm | 4 s |
 | Median window 5 | 50 cm | 2 s |
 
-Delay is measured from the first changed input; a response on that same reading would have zero delay. These results apply to this sequence and these settings, not all sensor conditions.
-
-When the median output is replayed through the scanner with a 25 cm threshold and capacity 5, the first brake assertion is at **54,000 ms**: 2 seconds of median response delay plus 2 seconds to collect three close readings. The saved decision log has 100 rows in this format:
-
-```text
-timestamp_ms filtered_distance_cm brake_state
-```
-
-The actual file has no header; brake state is `0` or `1`.
+Replaying the median-filtered output through `UltrasonicScanner` (threshold 25 cm, window 5) asserts the brake at **54,000 ms** (2 s median step delay + 2 s to collect three close readings).
 
 ![Synthetic filter comparison](Data/compare_synthetic.png)
 
 [Moving comparison](Data/compare_moving.png) · [Stationary comparison](Data/compare_static50.png)
 
-## Build and run
+## Build, test, and run
 
-Requirements: a C++20 compiler and Make. Plotting additionally requires Python 3, NumPy, and Matplotlib.
-
-Run from the repository root:
+Requirements: a C++20 compiler (`g++`) and GNU Make. Plotting requires Python 3, NumPy, and Matplotlib.
 
 ```bash
+# Build live serial scanner binary
 make
+
+# Build offline characterization & filter comparison tool
+make tools
+
+# Run all 8 unit test suites under UBSan (override with SANITIZERS=address,undefined)
+make test
+
+# Clean build artifacts (.o, .d, scanner, analyze_logs)
+make clean
+```
+
+Header dependencies are tracked automatically via `-MMD -MP`.
+
+```bash
+# Run live serial loop (currently opens /dev/cu.usbmodem21401 for 15 accepted samples)
 ./scanner
+
+# Regenerate offline filtered logs and synthetic scanner decisions
+./analyze_logs
+
+# Regenerate Matplotlib comparison plots (pass --seconds 0 for full hardware recordings)
 python3 plot_compare.py
 ```
 
-`scanner` regenerates the outputs configured in `src/main.cpp`, including the synthetic median decision log, and then runs a separate hard-coded scanner benchmark. MA outputs for other window sizes are included as saved artifacts; the current main program does not regenerate every historical MA result. Output files are overwritten when regenerated.
+### Test coverage (`tests/`)
 
-The plotting script writes three images: `compare_moving.png`, `compare_static50.png`, and `compare_synthetic.png`. To show the full real recordings, use `python3 plot_compare.py --seconds 0`. Synthetic plots always show the full experiment plus two event details.
-
-## Run tests
-
-The tests use `assert`; do not compile them with `NDEBUG` enabled. This command builds each test into a temporary directory and runs it:
-
-```bash
-test_dir=$(mktemp -d)
-for source in tests/*.cpp; do
-    binary="$test_dir/$(basename "$source" .cpp)"
-    c++ -std=c++20 -Wall -Wextra -Iinclude "$source" -o "$binary" && "$binary" || break
-done
-```
-
-Successful tests are silent. Current cases cover basic ring-buffer empty/overwrite/order behavior, MA startup/window/reset, EMA updates/reset/alpha boundaries, and median odd/even windows/spike/reset/zero capacity. They are not exhaustive; scanner integration has also been checked against the saved decision rows.
+| Suite | Scope |
+|---|---|
+| `test_ring_buffer.cpp` | Empty/pop, overwrite wraparound, `size()`/`empty()`, `clear()` |
+| `test_moving_average.cpp` | Startup ramp, rolling window, `reset()` |
+| `test_exponential_moving_average.cpp` | Updates, `reset()`, alpha boundaries |
+| `test_median_filter.cpp` | Odd/even windows, spike rejection, `reset()`, zero-capacity rejection |
+| `test_measurement_validation.cpp` | `[2, 400]` cm boundaries, negative/out-of-range/`NaN`/`Inf` rejection |
+| `test_timestamp_validation.cpp` | `FirstReading`, `Normal`, `Duplicate`, `Discontinuity` transitions |
+| `test_scanner.cpp` | 3-of-5 braking & release, threshold equality, non-consecutive close readings, zero-threshold rejection, `reset()`, fail-safe latch & mixed recovery |
+| `test_proximity_pipeline.cpp` | Clock-injected deterministic scenarios: normal braking/release, stale timeout → fail-safe → 3-clear recovery + mid-run filter reset, timestamp discontinuity → fail-safe, duplicate timestamp drop, invalid distance not refreshing staleness |
 
 ## Code map
 
-- `include/`: filters, ring buffer, scanner, characterization, and log processing.
-- `src/main.cpp`: experiment configuration and demonstrations.
-- `tests/`: four standalone C++ test programs.
-- `Data/`: saved recordings, filtered outputs, decision log, and plots.
-- `plot_compare.py`: reusable plotting functions and configured comparisons.
+- `include/`: headers for `ProximityPipeline`, `UltrasonicScanner`, `RingBuffer`, filters (`MovingAverageFilter`, `ExponentialMovingAverageFilter`, `MedianFilter`), `serialReader`, validation helpers, `UltrasonicCharacterizer`, and offline log helpers.
+- `src/`: live runner (`main.cpp`) and core implementations (`proximityPipeline.cpp`, `serialReader.cpp`, `measurementValidation.cpp`, `timestampValidation.cpp`).
+- `tools/analyze_logs.cpp`: offline characterization, filtering, and synthetic decision replay CLI.
+- `tests/`: 8 standalone C++20 test suites executed by `make test`.
+- `Data/`: saved recordings, filtered outputs, decision logs, and generated plots.
+- `plot_compare.py`: Matplotlib comparison script.
 
-Filter objects retain state; use a fresh object or call `reset()` between independent recordings. Filters run independently on the raw input in these comparisons.
+## Scope and roadmap
 
-## Limitations and next steps
+### Current scope
+- **Decision layer only:** Brake and fail-safe outputs represent software safety states rather than physical actuator control.
+- **Single-sensor serial harness:** The live runner currently targets a single macOS serial device (`/dev/cu.usbmodem21401`) over 9600-baud ASCII framing.
+- **Monotonic clock assumption:** `valid_timestamp()` treats any backward timestamp jump as a discontinuity (MCU reset detection); 32-bit `millis()` wraparound (~49.7 days) is out of scope for the current prototype.
 
-- Add explicit tests for brake release, threshold equality, scanner capacity constraints, and input failures.
-- Define invalid-reading and stale-data behavior before live operation. The analyzer's historical `>= 798` rule is an observed outlier convention; Arduino pulse timeouts in the reviewed capture code yield zero. The filter pipeline currently does not exclude either automatically.
-- Improve file-error handling: readers assume well-formed numeric rows, and currently open the output before confirming the input opened successfully. Use distinct input and output paths.
-- Add reproducible generation of every comparison configuration and automatic header dependencies to the Makefile. Until then, use `make clean && make` after header-only edits.
-- Connect live serial input, record decisions, and demonstrate behavior with a stable sensor mount.
-
-The manual ring-buffer ownership implementation is a learning exercise; copy/move and invalid-capacity edge cases need further verification. Push is O(1); retrieving k recent items is O(k). The desktop benchmark measures software execution, not physical sensing-to-action latency.
+### Roadmap
+- **Core hardening & zero-allocation hot path:** Eliminate per-sample heap allocations across `RingBuffer`, `UltrasonicScanner`, and `MedianFilter`, tighten ownership/capacity invariants, and verify under sanitizers.
+- **Deterministic replay & latency benchmarks:** Add trace replay harnesses and p50/p95/p99 per-sample latency profiling.
+- **HAL & architecture decoupling:** Separate pure C++ core logic from serial/OS transport interfaces to support hardware, offline replay, and ROS 2 adapters cleanly.
+- **Dynamic occupancy & reactive safety:** Extend from 1D proximity to a probabilistic dynamic occupancy grid with temporal decay and reactive local planning.
 
 ## Author
 
